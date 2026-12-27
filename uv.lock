@@ -2100,17 +2100,17 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "huggingface-hub", marker = "extra == 'train'", specifier = ">=2.8.0" },
+    { name = "huggingface-hub", marker = "extra == 'train'", specifier = ">=0.26" },
     { name = "lightly-train", extras = ["onnx", "onnxruntime", "onnxslim"], marker = "extra == 'train'", specifier = "==0.18.2" },
     { name = "numpy", specifier = ">=2" },
     { name = "omegaconf", specifier = ">=2.4" },
     { name = "onnxruntime", specifier = ">=1.20" },
-    { name = "pandas", marker = "extra == 'train'", specifier = ">=3.1.2" },
-    { name = "pillow", marker = "extra == 'train'", specifier = ">=13.0.0" },
-    { name = "pyarrow", marker = "extra == 'train'", specifier = ">=27.0.0" },
+    { name = "pandas", marker = "extra == 'train'", specifier = ">=2.2" },
+    { name = "pillow", marker = "extra == 'train'", specifier = ">=10" },
+    { name = "pyarrow", marker = "extra == 'train'", specifier = ">=15" },
     { name = "pycocotools", marker = "extra == 'train'", specifier = ">=2.0.11" },
     { name = "rasterio", specifier = ">=1.4" },
-    { name = "tensorboard", marker = "extra == 'train'", specifier = ">=2.22.0" },
+    { name = "tensorboard", marker = "extra == 'train'", specifier = ">=2.10" },
     { name = "torch", marker = "extra == 'train'", specifier = ">=2.7" },
 ]
 provides-extras = ["train"]
