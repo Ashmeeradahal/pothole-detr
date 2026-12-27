@@ -1,0 +1,77 @@
+# Settings of the released pothole-detr model. Any value can be changed on the command line, e.g. finetune.epochs=10.
+
+# How orthophotos are cut for the model. The weights were trained on 2048 px chips at 1 cm resized to 1024 px,
+# so these values describe the released weights and change only with a newly trained model.
+tiling:
+  gsd: 0.02 # metres per pixel the model sees
+  window: 1024 # window side in pixels
+  stride: 768 # step between windows in pixels
+  coarsest_gsd: 0.056 # coarsest native orthophoto in the training data; coarser input is refused
+  block: 150.0 # metres of ground `predict` reads at once, so memory stays flat for any orthophoto size
+  block_overlap: 20.0 # metres shared by neighbouring blocks; larger than any pothole
+
+evaluation:
+  match_iou: 0.25 # a detection matches a pothole at this IoU or more
+  min_visible: 0.5 # a box cut by a window edge is kept when this share of it is inside
+
+# LightlyTrain transform_args, used by both training and fine-tuning.
+augmentation:
+  image_size: [1024, 1024]
+  random_flip: { horizontal_prob: 0.5, vertical_prob: 0.5 }
+  random_rotate_90: { prob: 0.5 }
+  mosaic: { output_size: 512 }
+  scale_jitter:
+    sizes: [
+        [768, 768], [832, 832], [864, 864], [928, 928], [960, 960],
+        [1024, 1024], [1024, 1024], [1024, 1024], [1024, 1024], [1024, 1024],
+        [1024, 1024], [1024, 1024], [1024, 1024], [1024, 1024], [1024, 1024],
+        [1024, 1024], [1024, 1024], [1024, 1024], [1024, 1024], [1024, 1024],
+        [1024, 1024], [1024, 1024], [1024, 1024], [1024, 1024], [1024, 1024],
+        [1088, 1088], [1120, 1120], [1184, 1184], [1216, 1216], [1280, 1280],
+      ]
+
+# Five-fold cross-validation on the Nepal dataset (`pothole-detr train`).
+train:
+  model: dinov3/convnext-tiny-ltdetr-coco # LightlyTrain model name; the backbone stays frozen
+  epochs: 30
+  learning_rate: 5.0e-4
+  weight_decay: 3.0e-4
+  batch_size: 4
+  accumulation: 8 # batch_size x accumulation = 32 images per optimiser step
+  seed: 0
+  precision: bf16-mixed
+
+# Adapting a released checkpoint to a new area (`pothole-detr finetune`).
+finetune:
+  epochs: 20
+  learning_rate: 1.0e-4
+  weight_decay: 3.0e-4
+  batch_size: 4
+  accumulation: 8
+  seed: 0
+  precision: bf16-mixed
+
+# Spatial split of labelled ground (`pothole-detr split`).
+split:
+  block: 100.0 # block side in metres
+  shares: { train: 0.6, val: 0.2, test: 0.2 }
+  seed: 0
+
+dataset:
+  name: ashmeera/roadsurfacenepal
+  revision: d9cf03f7f38079d24c16a93111880c152d05226b
+  category: 0 # pothole category in the dataset's labels
+  # Road groups of the cross-validation; fold k tests on group k and validates on group k + 1.
+  groups:
+    Bihukot: [Bihukot road part 1, Bihukot road part 2, Bihukot road part 3, Bihukot road part 4]
+    Kanthekhola:
+      - Kanthekhola road part 2
+      - Kanthekhola road part 3
+      - Kanthekhola road part 4
+      - Kanthekhola road part 5
+      - NH03 Kanthekhola
+      - Bhimpokhari road
+      - Pushpalal Highway
+    Kudule and Baglung: [Kudule road part 1, Kudule road part 2, Kudule road part 3, Baglung Bajar]
+    Pokhara: ["Chauthe, Drone orthophoto", "Dobilla, UAV, Orthophoto"]
+    Others: [Tatopani, "Pokhara Baglung Highway, Drone Orthophoto, October 2026"]
