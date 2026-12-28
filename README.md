@@ -47,7 +47,18 @@ Boxes are matched one to one at IoU 0.25 with COCO evaluation. The reported scor
 
 `pothole-detr train` runs the five-fold cross-validation over the dataset's road groups at the pinned revision in `config.yaml`. Each fold tests on one group, picks its epoch by mAP at IoU 0.25 and its threshold on the next group, and trains on the other three. The learning rate (5e-4) and weight decay (3e-4) come from a grid search scored on the Bihukot group, which is also the test group of the first fold. The published runs used an NVIDIA RTX 4090 Laptop GPU. GPU training is not bit-exact, so a rerun lands close to the published scores but not exactly on them.
 
-The published run has a mean F2 of 0.652 over the five folds (0.621 to 0.705) and a mean mAP at IoU 0.25 of 0.668. The released model is fold 5, described on its [model card](https://huggingface.co/ashmeera/pothole-detr).
+The published run scored as follows on each fold's test group:
+
+| Fold | Train groups | Validation group | Test group | Threshold | Precision | Recall | F2 | mAP at IoU 0.25 |
+|---|---|---|---|---|---|---|---|---|
+| 1 | Kudule and Baglung, Pokhara, Others | Kanthekhola | Bihukot | 0.22 | 0.42 | 0.76 | 0.652 | 0.657 |
+| 2 | Bihukot, Pokhara, Others | Kudule and Baglung | Kanthekhola | 0.34 | 0.68 | 0.63 | 0.641 | 0.668 |
+| 3 | Bihukot, Kanthekhola, Others | Pokhara | Kudule and Baglung | 0.35 | 0.49 | 0.67 | 0.621 | 0.627 |
+| 4 | Bihukot, Kanthekhola, Kudule and Baglung | Others | Pokhara | 0.33 | 0.56 | 0.67 | 0.642 | 0.656 |
+| 5 | Kanthekhola, Kudule and Baglung, Pokhara | Bihukot | Others | 0.31 | 0.61 | 0.73 | 0.705 | 0.731 |
+| Mean | | | | | 0.55 | 0.69 | 0.652 | 0.668 |
+
+The released model is fold 5, described on its [model card](https://huggingface.co/ashmeera/pothole-detr).
 
 LightlyTrain sends usage events to PostHog (`lightly_train/_events/tracker.py`) unless the environment variable `LIGHTLY_TRAIN_EVENTS_DISABLED=1` is set.
 
