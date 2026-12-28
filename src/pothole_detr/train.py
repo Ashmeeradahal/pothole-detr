@@ -93,9 +93,15 @@ def train(train_json: Path, val_json: Path, images: Path, out: Path, config: Con
         gradient_accumulation_steps=settings.accumulation,
         seed=settings.seed,
         precision=settings.precision,
+        num_workers=settings.num_workers,
         transform_args=transform_args(config.augmentation),
         metric_args={"map": {"iou_thresholds": [config.evaluation.match_iou]}},
-        model_args={"backbone_freeze": True, "lr": settings.learning_rate, "weight_decay": settings.weight_decay},
+        model_args={
+            "backbone_freeze": True,
+            "lr": settings.learning_rate,
+            "weight_decay": settings.weight_decay,
+            "scheduler_name": settings.scheduler,
+        },
         logger_args={"val_every_num_steps": math.ceil(steps_per_epoch)},
         overwrite=True,
     )

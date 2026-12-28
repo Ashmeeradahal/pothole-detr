@@ -59,9 +59,17 @@ def test_read_image_corrects_mercator_for_latitude(tmp_path, crs):
     assert image.transform.a == pytest.approx(TILING.gsd / math.cos(math.radians(latitude)), rel=1e-4)
 
 
-def test_read_image_rejects_geographic_and_single_band_rasters(tmp_path):
+def test_read_image_warps_longitude_latitude_rasters_to_web_mercator(tmp_path):
+    latitude = 27.68
+    image = read_image([write_raster(tmp_path / "lonlat.tif", "EPSG:4326", 3e-7, origin=(85.27, latitude))], TILING)
+    assert image.crs == rasterio.CRS.from_epsg(3857)
+    assert image.transform.a == pytest.approx(TILING.gsd / math.cos(math.radians(latitude)), rel=1e-3)
+    assert image.pixels[:, 2:-2, 2:-2].min() == 100
+
+
+def test_read_image_rejects_feet_and_single_band_rasters(tmp_path):
     with pytest.raises(ValueError, match="metric projected CRS"):
-        read_image([write_raster(tmp_path / "lonlat.tif", "EPSG:4326", 1e-6, origin=(85.27, 27.68))], TILING)
+        read_image([write_raster(tmp_path / "feet.tif", "EPSG:2227", 0.1, origin=(6000000.0, 2100000.0))], TILING)
     with pytest.raises(ValueError, match="needs RGB"):
         read_image([write_raster(tmp_path / "grey.tif", "EPSG:32645", 0.04, bands=1)], TILING)
 

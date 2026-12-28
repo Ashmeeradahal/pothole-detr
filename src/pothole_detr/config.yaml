@@ -40,6 +40,8 @@ train:
   accumulation: 8 # batch_size x accumulation = 32 images per optimiser step
   seed: 0
   precision: bf16-mixed
+  scheduler: flat-cosine # LightlyTrain's default for LT-DETR
+  num_workers: auto
 
 # Adapting a released checkpoint to a new area (`pothole-detr finetune`).
 finetune:
@@ -50,6 +52,9 @@ finetune:
   accumulation: 8
   seed: 0
   precision: bf16-mixed
+  scheduler: linear # warm-up, then the configured rate held constant
+  num_workers: auto # 0 inside containers with the default 64 MB /dev/shm
+  blend: 0.5 # share of the tuned weights kept against the starting ones (WiSE-FT); 1.0 keeps the tuned model
 
 # Spatial split of labelled ground (`pothole-detr split`).
 split:

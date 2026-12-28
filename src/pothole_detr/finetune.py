@@ -11,6 +11,7 @@ from typing import Any
 
 import lightly_train
 import numpy as np
+import torch
 from PIL import Image as PILImage
 from pycocotools.coco import COCO
 from pycocotools.cocoeval import COCOeval
@@ -35,28 +36,55 @@ class Scores:
     map25: float
 
 
+@dataclass(frozen=True)
+class Checkpoint:
+    """A LightlyTrain exported model file."""
+
+    path: Path
+
+    def blend(self, base: "Checkpoint", share: float, out: Path) -> "Checkpoint":
+        """Blend `share` of the way from `base` to this checkpoint (WiSE-FT, Wortsman et al. 2022) and save it at `out`.
+
+        Only float tensors are blended; counters keep this checkpoint's value.
+        """
+        if not 0.0 <= share <= 1.0:
+            raise ValueError(f"blend share must lie in [0, 1], got {share}")
+        tuned, start = (torch.load(checkpoint.path, map_location="cpu") for checkpoint in (self, base))
+        if tuned["train_model"].keys() != start["train_model"].keys():
+            raise ValueError(f"{self.path} and {base.path} hold different parameters")
+        tuned["train_model"] = {
+            key: torch.lerp(start["train_model"][key], value, share)
+            if torch.is_tensor(value) and value.is_floating_point()
+            else value
+            for key, value in tuned["train_model"].items()
+        }
+        torch.save(tuned, out)
+        return Checkpoint(out)
+
+
 def write_coco(sources: Sequence[tuple[Image, np.ndarray]], folder: Path, tiling: Tiling, min_visible: float) -> Path:
     """Save the windows of each `(image, pixel boxes)` pair as PNGs with COCO annotations; return the annotations file.
 
-    Windows that are mostly outside the orthophoto are left out; windows without boxes stay in as negatives. A box cut
-    by a window edge is kept when at least `min_visible` of it lies inside.
+    Windows without boxes stay in as negatives, except those mostly outside the orthophoto. A box cut by a window
+    edge is kept when at least `min_visible` of it lies inside.
     """
     side = tiling.window
     (folder / "images").mkdir(parents=True, exist_ok=True)
     images, annotations = [], []
     for source, (image, boxes) in enumerate(sources):
         for row, column, pixels in windows(image, tiling):
-            if (pixels.max(axis=0) == 0).mean() > 0.5:
-                continue
-            image_id = len(images) + 1
-            images.append({"id": image_id, "file_name": f"{source}_{row}_{column}.png", "width": side, "height": side})
-            PILImage.fromarray(pixels.transpose(1, 2, 0)).save(folder / "images" / images[-1]["file_name"])
             shifted = boxes - [column, row, column, row]
             clipped = shifted.clip(0, side)
             visible = np.prod(clipped[:, 2:] - clipped[:, :2], axis=1) / np.prod(
                 shifted[:, 2:] - shifted[:, :2], axis=1
             )
-            for x1, y1, x2, y2 in clipped[visible >= min_visible]:
+            kept = clipped[visible >= min_visible]
+            if not len(kept) and (pixels.max(axis=0) == 0).mean() > 0.5:
+                continue
+            image_id = len(images) + 1
+            images.append({"id": image_id, "file_name": f"{source}_{row}_{column}.png", "width": side, "height": side})
+            PILImage.fromarray(pixels.transpose(1, 2, 0)).save(folder / "images" / images[-1]["file_name"])
+            for x1, y1, x2, y2 in kept:
                 annotations.append(
                     {
                         "id": len(annotations) + 1,
@@ -77,7 +105,8 @@ def write_coco(sources: Sequence[tuple[Image, np.ndarray]], folder: Path, tiling
 def finetune(base: Path, train: Path, validation: Path, out: Path, config: Config) -> Path:
     """Fine-tune the exported LightlyTrain model `base` with a frozen backbone, using `config.finetune`.
 
-    Returns the tuned weights when they score a higher validation F2 than `base`, otherwise `base`.
+    The tuned weights are blended back towards `base`; returns the blend when it scores a higher validation F2 than
+    `base`, otherwise `base`.
     """
     settings, match_iou = config.finetune, config.evaluation.match_iou
     images = len(json.loads(train.read_text())["images"])
@@ -95,14 +124,21 @@ def finetune(base: Path, train: Path, validation: Path, out: Path, config: Confi
         gradient_accumulation_steps=settings.accumulation,
         seed=settings.seed,
         precision=settings.precision,
+        num_workers=settings.num_workers,
         transform_args=transform_args(config.augmentation),
         metric_args={"map": {"iou_thresholds": [match_iou]}},
-        model_args={"backbone_freeze": True, "lr": settings.learning_rate, "weight_decay": settings.weight_decay},
-        logger_args={"val_every_num_steps": steps_per_epoch},
+        model_args={
+            "backbone_freeze": True,
+            "lr": settings.learning_rate,
+            "weight_decay": settings.weight_decay,
+            "scheduler_name": settings.scheduler,
+        },
+        logger_args={"log_every_num_steps": 1, "val_every_num_steps": steps_per_epoch},
         overwrite=True,
     )
-    tuned = out / "exported_models" / "exported_best.pt"
-    return tuned if evaluate(tuned, validation, match_iou).f2 > evaluate(base, validation, match_iou).f2 else base
+    tuned = Checkpoint(out / "exported_models" / "exported_best.pt")
+    blended = tuned.blend(Checkpoint(base), settings.blend, out / "blended.pt").path
+    return blended if evaluate(blended, validation, match_iou).f2 > evaluate(base, validation, match_iou).f2 else base
 
 
 def evaluate(
@@ -167,12 +203,22 @@ def best_f2(
     )
 
 
+# The validation loss sums these terms; the logged train loss also holds auxiliary decoder and denoising terms.
+LOSS_TERMS = ("loss_vfl", "loss_bbox", "loss_giou")
+
+
 def loss_history(run: Path) -> tuple[list[float], list[float]]:
-    """Train and validation losses that LightlyTrain logged in the run folder `run`."""
-    events = EventAccumulator(str(run))
+    """Per-epoch train and validation losses from the LightlyTrain run folder `run`, over the same loss terms."""
+    events = EventAccumulator(str(run), size_guidance={"scalars": 0})
     events.Reload()
-    return [scalar.value for scalar in events.Scalars("train_loss")], [
-        scalar.value for scalar in events.Scalars("val_loss")
+    validation = events.Scalars("val_loss")
+    steps = np.array([scalar.step for scalar in events.Scalars(f"train_loss/{LOSS_TERMS[0]}")])
+    train = np.sum([[scalar.value for scalar in events.Scalars(f"train_loss/{term}")] for term in LOSS_TERMS], axis=0)
+    if not np.isfinite(train).all():
+        raise ValueError(f"non-finite train loss logged in {run}")
+    epoch = np.searchsorted([scalar.step for scalar in validation], steps)
+    return [float(train[epoch == index].mean()) for index in range(len(validation))], [
+        scalar.value for scalar in validation
     ]
 
 

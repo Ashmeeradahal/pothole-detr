@@ -2,7 +2,8 @@
 
 import json
 import math
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -11,8 +12,10 @@ import numpy as np
 import rasterio
 from rasterio import CRS
 from rasterio.enums import Resampling
+from rasterio.io import DatasetReader
 from rasterio.merge import merge
 from rasterio.transform import Affine
+from rasterio.vrt import WarpedVRT
 from rasterio.warp import transform, transform_bounds, transform_geom
 
 
@@ -43,9 +46,22 @@ class Image:
     crs: CRS
 
 
+@contextmanager
+def open_metric(path: str | Path) -> Generator[DatasetReader | WarpedVRT]:
+    """Open a raster, warping longitude and latitude on the fly to Web Mercator, whose units are metres."""
+    with rasterio.open(path) as raster:
+        if raster.crs is None:
+            raise ValueError(f"{path} has no CRS")
+        if not raster.crs.is_geographic:
+            yield raster
+            return
+        with WarpedVRT(raster, crs="EPSG:3857", resampling=Resampling.bilinear) as warped:
+            yield warped
+
+
 def read_image(paths: Sequence[str | Path], tiling: Tiling, bounds: Sequence[float] | None = None) -> Image:
-    """Mosaic RGB GeoTIFFs at the model's resolution; `bounds` are in the rasters' CRS."""
-    with rasterio.open(paths[0]) as first:
+    """Mosaic RGB GeoTIFFs at the model's resolution; `bounds` are in the CRS `open_metric` gives the rasters."""
+    with open_metric(paths[0]) as first:
         crs, extent, bands, dtype, native = (
             first.crs,
             bounds or first.bounds,
@@ -64,9 +80,11 @@ def read_image(paths: Sequence[str | Path], tiling: Tiling, bounds: Sequence[flo
             f"{tiling.coarsest_gsd * 100:.1f} cm the model was trained on"
         )
     resolution = tiling.gsd / scale
-    pixels, affine = merge(
-        list(paths), bounds=bounds, res=resolution, indexes=[1, 2, 3], resampling=Resampling.bilinear
-    )
+    with ExitStack() as stack:
+        sources = [stack.enter_context(open_metric(path)) for path in paths]
+        pixels, affine = merge(
+            sources, bounds=bounds, res=resolution, indexes=[1, 2, 3], resampling=Resampling.bilinear
+        )
     return Image(pixels, affine, crs)
 
 
@@ -117,7 +135,7 @@ def read_areas(
     """One `(image, pixel boxes)` pair per area polygon (GeoJSON, EPSG:4326), read from the orthophoto covering it."""
     footprints = {}
     for path in imagery:
-        with rasterio.open(path) as raster:
+        with open_metric(path) as raster:
             footprints[path] = (raster.crs, transform_bounds(raster.crs, "EPSG:4326", *raster.bounds))
     sources = []
     for feature in json.loads(Path(areas).read_text())["features"]:

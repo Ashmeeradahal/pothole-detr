@@ -6,11 +6,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import rasterio
 from rasterio.coords import BoundingBox
 from rasterio.warp import transform_geom
 
-from pothole_detr.data import Image, Tiling, ground_scale, read_image, windows
+from pothole_detr.data import Image, Tiling, ground_scale, open_metric, read_image, windows
 
 
 def decode(logits: np.ndarray, boxes: np.ndarray, window: int) -> tuple[np.ndarray, np.ndarray]:
@@ -27,8 +26,10 @@ def detect(session: Any, image: Image, threshold: float, tiling: Tiling) -> tupl
     _, height, width = image.pixels.shape
     margin, stride = (tiling.window - tiling.stride) // 2, tiling.stride
     last_row, last_column = height - tiling.window, width - tiling.window
-    found_boxes, found_scores = [], []
+    found_boxes, found_scores = [np.empty((0, 4))], [np.empty(0, dtype=np.float32)]
     for row, column, pixels in windows(image, tiling):
+        if not pixels.any():
+            continue
         raw = session.run(None, {"images": pixels[None].astype(np.float32) / 255})
         boxes, scores = decode(*raw, tiling.window)
         x, y = (boxes[:, 0] + boxes[:, 2]) / 2 + column, (boxes[:, 1] + boxes[:, 3]) / 2 + row
@@ -54,12 +55,12 @@ def to_geojson(boxes: np.ndarray, scores: np.ndarray, image: Image) -> dict[str,
 
 
 def blocks(paths: Sequence[str | Path], tiling: Tiling) -> Iterator[tuple[BoundingBox, BoundingBox]]:
-    """Overlapping `(block, core)` bounds in the rasters' CRS that cover the rasters; the cores tile them exactly."""
-    with rasterio.open(paths[0]) as first:
+    """Overlapping `(block, core)` bounds covering the rasters, in the CRS `open_metric` gives; cores tile them."""
+    with open_metric(paths[0]) as first:
         crs = first.crs
     extents = []
     for path in paths:
-        with rasterio.open(path) as raster:
+        with open_metric(path) as raster:
             if raster.crs != crs:
                 raise ValueError(f"{path} uses {raster.crs}, the other rasters {crs}")
             extents.append(raster.bounds)
@@ -73,7 +74,7 @@ def blocks(paths: Sequence[str | Path], tiling: Tiling) -> Iterator[tuple[Boundi
     for row in range(rows):
         for column in range(columns):
             left, top = west + column * step, north - row * step
-            block = BoundingBox(left, top - size, left + size, top)
+            block = BoundingBox(left, max(top - size, south), min(left + size, east), top)
             core = BoundingBox(
                 -math.inf if column == 0 else left + margin,
                 -math.inf if row == rows - 1 else top - margin - step,
@@ -88,8 +89,6 @@ def predict(session: Any, paths: Sequence[str | Path], threshold: float, tiling:
     features = []
     for block, core in blocks(paths, tiling):
         image = read_image(paths, tiling, bounds=block)
-        if not image.pixels.any():
-            continue
         boxes, scores = detect(session, image, threshold, tiling)
         x, y = image.transform @ ((boxes[:, 0] + boxes[:, 2]) / 2, (boxes[:, 1] + boxes[:, 3]) / 2)
         keep = (x >= core.left) & (x < core.right) & (y > core.bottom) & (y <= core.top)

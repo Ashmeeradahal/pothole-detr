@@ -28,11 +28,18 @@ class Training:
     accumulation: int
     seed: int
     precision: Literal["bf16-mixed", "16-mixed", "32-true"]
+    scheduler: Literal["linear", "flat-cosine"]
+    num_workers: int | Literal["auto"]
 
 
 @dataclass(frozen=True)
 class CrossValidation(Training):
     model: str
+
+
+@dataclass(frozen=True)
+class FineTuning(Training):
+    blend: float
 
 
 @dataclass(frozen=True)
@@ -56,7 +63,7 @@ class Config:
     evaluation: Evaluation
     augmentation: dict[str, Any]
     train: CrossValidation
-    finetune: Training
+    finetune: FineTuning
     split: Split
     dataset: Dataset
 

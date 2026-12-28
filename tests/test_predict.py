@@ -6,7 +6,7 @@ from rasterio.warp import transform
 
 from pothole_detr.config import load
 from pothole_detr.data import Image
-from pothole_detr.predict import detect, predict
+from pothole_detr.predict import blocks, detect, predict
 
 TILING = load().tiling
 WINDOW = TILING.window
@@ -83,3 +83,44 @@ def test_predict_reads_blocks_and_reports_each_pothole_once(tmp_path):
         for feature in found
     )
     np.testing.assert_allclose(np.array(centres).reshape(-1, 2), expected, atol=0.05)
+
+
+class CountingSession(BrightSquareSession):
+    def __init__(self):
+        self.calls = 0
+
+    def run(self, _outputs, feeds):
+        self.calls += 1
+        return super().run(_outputs, feeds)
+
+
+def test_detect_skips_windows_without_imagery():
+    pixels = np.zeros((3, 2500, 2500), dtype=np.uint8)
+    pixels[:, :, :1500] = 90
+    image = Image(pixels, from_origin(330000.0, 3063000.0, 0.02, 0.02), CRS.from_epsg(32645))
+    session = CountingSession()
+    detect(session, image, threshold=0.5, tiling=TILING)
+    assert session.calls == 6
+
+
+def test_blocks_of_a_raster_smaller_than_one_block_are_its_bounds(tmp_path):
+    path = tmp_path / "chip.tif"
+    pixels = np.full((3, 400, 400), 90, dtype=np.uint8)
+    profile = {"driver": "GTiff", "width": 400, "height": 400, "count": 3, "dtype": "uint8", "crs": "EPSG:32645"}
+    with rasterio.open(path, "w", transform=from_origin(330000.0, 3063000.0, 0.02, 0.02), **profile) as raster:
+        raster.write(pixels)
+    [(block, _)] = blocks([path], TILING)
+    with rasterio.open(path) as raster:
+        assert block == raster.bounds
+
+
+def test_predict_on_a_longitude_latitude_raster_reports_the_pothole_in_place(tmp_path):
+    path, step, (west, north) = tmp_path / "lonlat.tif", 3e-7, (85.27, 27.68)
+    pixels = np.full((3, 1500, 1500), 90, dtype=np.uint8)
+    pixels[:, 700:740, 700:740] = 255
+    profile = {"driver": "GTiff", "width": 1500, "height": 1500, "count": 3, "dtype": "uint8", "crs": "EPSG:4326"}
+    with rasterio.open(path, "w", transform=from_origin(west, north, step, step), **profile) as raster:
+        raster.write(pixels)
+    [feature] = predict(BrightSquareSession(), [path], 0.5, TILING)["features"]
+    ring = np.array(feature["geometry"]["coordinates"][0][:-1])
+    np.testing.assert_allclose(ring.mean(axis=0), [west + 720 * step, north - 720 * step], atol=3 * step)

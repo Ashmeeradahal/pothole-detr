@@ -22,15 +22,15 @@ pothole-detr finetune checkpoint.pt ... --config my-config.yaml
 
 The sections are `tiling` (resolution and windows), `evaluation`, `augmentation`, `train`, `finetune`, `split` and `dataset`. Unknown keys and values of the wrong type stop the command with an error. `finetune` and `train` save the settings they ran with as `config.yaml` in their output folder.
 
-The model was trained on 2048 px chips at 1 cm per pixel, resized to 1024 px, so it sees 2 cm per pixel. Each orthophoto is resampled to 2 cm before detection, with Mercator rasters corrected for latitude. Orthophotos coarser than 5.6 cm, the coarsest imagery in the training data, are refused. Rasters must be 8-bit RGB in a metric or Mercator CRS. `predict` reads orthophotos in overlapping blocks of 150 m (`tiling.block`) and keeps each pothole in the one block whose central part holds it, so memory use stays the same for any orthophoto size.
+The model was trained on 2048 px chips at 1 cm per pixel, resized to 1024 px, so it sees 2 cm per pixel. Each orthophoto is resampled to 2 cm before detection, with Mercator rasters corrected for latitude. Orthophotos coarser than 5.6 cm, the coarsest imagery in the training data, are refused. Rasters must be 8-bit RGB in a metric, Mercator or longitude and latitude CRS; longitude and latitude rasters are warped to Web Mercator as they are read. `predict` reads orthophotos in overlapping blocks of 150 m (`tiling.block`) and keeps each pothole in the one block whose central part holds it, so memory use stays the same for any orthophoto size.
 
 ## Usage
 
 ```bash
-pothole-detr predict model.onnx orthophoto.tif --threshold 0.43 --out potholes.geojson
+pothole-detr predict model.onnx orthophoto.tif --threshold 0.307 --out potholes.geojson
 pothole-detr split labels.geojson --out areas
 pothole-detr finetune checkpoint.pt --imagery orthophoto.tif --labels labels.geojson --train-areas areas/train.geojson --val-areas areas/val.geojson --out run
-pothole-detr evaluate run/run/exported_models/exported_best.pt --imagery orthophoto.tif --labels labels.geojson --areas areas/test.geojson --threshold 0.43 --out scores
+pothole-detr evaluate run/run/exported_models/exported_best.pt --imagery orthophoto.tif --labels labels.geojson --areas areas/test.geojson --threshold 0.307 --out scores
 pothole-detr export run/run/exported_models/exported_best.pt model.onnx
 pothole-detr train --out crossval
 ```
@@ -39,13 +39,15 @@ Labels are GeoJSON polygons in EPSG:4326, one per pothole; each becomes its axis
 
 ## Fine-tuning
 
-`finetune` starts from a released checkpoint and trains the decoder with the backbone frozen, at a learning rate of 1e-4 and an effective batch of 32 windows, with the augmentations of the original training. Windows without potholes stay in as negatives, which is how look-alikes such as manholes can be taught as background. The fine-tuned weights are kept only when they score a higher validation F2 than the starting checkpoint; otherwise the starting checkpoint is kept. `finetune` prints the kept model's validation scores, including the confidence threshold with the best F2, which `evaluate --threshold` then applies to the test areas.
+`finetune` starts from a released checkpoint and trains the decoder with the backbone frozen, at a learning rate of 1e-4, reached by a linear warm-up and then held constant, and an effective batch of 32 windows, with the augmentations of the original training. Windows without potholes stay in as negatives, which is how look-alikes such as manholes can be taught as background. The fine-tuned weights are then blended halfway back towards the starting checkpoint (`finetune.blend`), following WiSE-FT ([Wortsman et al. 2022](https://arxiv.org/abs/2109.01903)), which in that work kept accuracy under distribution shift that plain fine-tuning lost. The blend is kept only when it scores a higher validation F2 than the starting checkpoint; otherwise the starting checkpoint is kept. `finetune` prints the kept model's validation scores, including the confidence threshold with the best F2, which `evaluate --threshold` then applies to the test areas.
 
 ## Scores
 
 Boxes are matched one to one at IoU 0.25 with COCO evaluation. The reported score is F2, which weighs recall twice as much as precision, at a confidence threshold chosen on validation.
 
 `pothole-detr train` runs the five-fold cross-validation over the dataset's road groups at the pinned revision in `config.yaml`. Each fold tests on one group, picks its epoch by mAP at IoU 0.25 and its threshold on the next group, and trains on the other three. The learning rate (5e-4) and weight decay (3e-4) come from a grid search scored on the Bihukot group, which is also the test group of the first fold. The published runs used an NVIDIA RTX 4090 Laptop GPU. GPU training is not bit-exact, so a rerun lands close to the published scores but not exactly on them.
+
+The published run has a mean F2 of 0.652 over the five folds (0.621 to 0.705) and a mean mAP at IoU 0.25 of 0.668. The released model is fold 5, described on its [model card](https://huggingface.co/ashmeera/pothole-detr).
 
 LightlyTrain sends usage events to PostHog (`lightly_train/_events/tracker.py`) unless the environment variable `LIGHTLY_TRAIN_EVENTS_DISABLED=1` is set.
 
