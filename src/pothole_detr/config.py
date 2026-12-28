@@ -17,6 +17,7 @@ PACKAGED_CONFIG = Path(str(files("pothole_detr") / "config.yaml"))
 class Evaluation:
     match_iou: float
     min_visible: float
+    threshold: float
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,22 @@ class Dataset:
 
 
 @dataclass(frozen=True)
+class Areas:
+    train: str | None
+    val: str | None
+    test: str | None
+
+
+@dataclass(frozen=True)
+class Inputs:
+    checkpoint: str | None
+    imagery: list[str]
+    labels: str | None
+    areas: Areas
+    out: str | None
+
+
+@dataclass(frozen=True)
 class Config:
     tiling: Tiling
     evaluation: Evaluation
@@ -66,13 +83,16 @@ class Config:
     finetune: FineTuning
     split: Split
     dataset: Dataset
+    inputs: Inputs
 
 
-def load(path: Path = PACKAGED_CONFIG, overrides: Sequence[str] = ()) -> Config:
-    """Settings from the YAML file at `path`, with `key=value` overrides such as `finetune.epochs=10`."""
-    merged = OmegaConf.merge(
-        OmegaConf.structured(Config), OmegaConf.load(path), OmegaConf.from_dotlist(list(overrides))
-    )
+def load(path: Path | None = None, overrides: Sequence[str] = ()) -> Config:
+    """The packaged settings, the YAML file at `path` over them, then overrides such as `finetune.epochs=10`.
+
+    Mappings are merged key by key, so a file cannot remove a key the packaged settings hold; lists are replaced.
+    """
+    layers = [OmegaConf.load(PACKAGED_CONFIG)] + ([OmegaConf.load(path)] if path else [])
+    merged = OmegaConf.merge(OmegaConf.structured(Config), *layers, OmegaConf.from_dotlist(list(overrides)))
     return OmegaConf.to_object(merged)  # ty: ignore[invalid-explicit-return]  # to_object returns the structured class
 
 

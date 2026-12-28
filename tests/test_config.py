@@ -28,3 +28,21 @@ def test_saved_config_loads_back_to_the_same_settings(tmp_path):
 def test_stride_longer_than_the_window_is_refused():
     with pytest.raises(ValueError, match="stride"):
         load(overrides=["tiling.stride=2000"])
+
+
+def test_run_file_layers_over_the_packaged_settings(tmp_path):
+    run_file = tmp_path / "run.yaml"
+    run_file.write_text("inputs:\n  labels: labels.geojson\n  areas: {train: train.geojson}\n")
+    config = load(run_file)
+    assert (config.inputs.labels, config.inputs.areas.train, config.inputs.areas.val) == (
+        "labels.geojson",
+        "train.geojson",
+        None,
+    )
+    assert config.finetune == load().finetune
+
+
+def test_override_beats_the_run_file(tmp_path):
+    run_file = tmp_path / "run.yaml"
+    run_file.write_text("inputs:\n  out: from_file\n")
+    assert load(run_file, ["inputs.out=from_override"]).inputs.out == "from_override"

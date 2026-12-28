@@ -15,3 +15,6 @@ wheels/
 *.pt
 *.ckpt
 *.onnx
+
+runs/
+released/

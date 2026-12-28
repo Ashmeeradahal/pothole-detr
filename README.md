@@ -21,29 +21,22 @@ pothole-detr predict model.onnx orthophoto.tif --threshold 0.307 --out potholes.
 
 0.307 is the released model's threshold. Orthophotos must be 8-bit RGB at 5.6 cm per pixel or finer. Large orthophotos are read in 150 m blocks, so memory use stays flat.
 
-To fine-tune on your own area, draw one polygon per pothole (GeoJSON, EPSG:4326). Label every pothole inside the area, since one left out counts as background. Then split the ground into blocks, fine-tune and score:
+To fine-tune on your own area, draw one polygon per pothole (GeoJSON, EPSG:4326), labelling every pothole inside the area, since one left out counts as background. Split the ground into blocks:
 
 ```bash
 pothole-detr split labels.geojson --out areas
-
-pothole-detr finetune checkpoint.pt \
-  --imagery orthophoto.tif \
-  --labels labels.geojson \
-  --train-areas areas/train.geojson \
-  --val-areas areas/val.geojson \
-  --out run
-
-pothole-detr evaluate run/run/blended.pt \
-  --imagery orthophoto.tif \
-  --labels labels.geojson \
-  --areas areas/test.geojson \
-  --threshold 0.307 \
-  --out scores
 ```
 
-`finetune` prints the path of the model it kept; pass that path to `evaluate`. `pothole-detr --help` lists all commands (`predict`, `split`, `finetune`, `evaluate`, `export`, `train`), and `pothole-detr <command> --help` their options.
+Then list your files in a small run file, like [`pokhara_baglung_highway.yaml`](docs/finetune_test/pokhara_baglung_highway.yaml), and run:
 
-Settings are in [`config.yaml`](src/pothole_detr/config.yaml). Change one with `--set`, for example `--set finetune.epochs=10`, or pass your own file with `--config`.
+```bash
+pothole-detr finetune --config run.yaml
+pothole-detr evaluate --config run.yaml
+```
+
+`finetune` links the model it kept as `model.pt` in the output folder, and `evaluate` scores it on the test blocks. Any value can also be set on the command line, for example `--set inputs.out=runs/test`. `pothole-detr --help` lists all commands.
+
+All settings, with the released model's values, are in [`config.yaml`](src/pothole_detr/config.yaml). A run file only needs the values it changes.
 
 ## Scores
 
@@ -88,31 +81,20 @@ F2 / mAP, at threshold 0.307 and IoU 0.25:
 
 At learning rate 1e-4, with 4, 8 or 16 training blocks, plain fine-tuning fell below the base model on Tatopani and Bihukot part 1 in three of six cases, and the blend once, by 0.002.
 
-The labels and blocks are in [`docs/finetune_test`](docs/finetune_test), and the orthophoto is on OpenAerialMap. To rerun the 16-block test:
+The labels, blocks and run file are in [`docs/finetune_test`](docs/finetune_test). To rerun the 16-block test from the repository root:
 
 ```bash
 hf download ashmeera/pothole-detr checkpoint.pt \
   --revision e00c8490dfd14e889589eb12fe480f88dea52d10 --local-dir released
-curl -o pbh.tif https://oin-hotosm-prod.s3.us-east-1.amazonaws.com/u-aafd6af1719f1fe7/b82d6b73-e961-44fd-80b3-1b5d0b05d259/cog-odm_orthophoto.tif
-
-DATA=docs/finetune_test
-
-pothole-detr finetune released/checkpoint.pt \
-  --imagery pbh.tif \
-  --labels $DATA/pokhara_baglung_highway_labels.geojson \
-  --train-areas $DATA/pokhara_baglung_highway_train.geojson \
-  --val-areas $DATA/pokhara_baglung_highway_val.geojson \
-  --out run
-
-pothole-detr evaluate run/run/blended.pt \
-  --imagery pbh.tif \
-  --labels $DATA/pokhara_baglung_highway_labels.geojson \
-  --areas $DATA/pokhara_baglung_highway_test.geojson \
-  --threshold 0.307 \
-  --out scores
+pothole-detr finetune --config docs/finetune_test/pokhara_baglung_highway.yaml
+pothole-detr evaluate --config docs/finetune_test/pokhara_baglung_highway.yaml
 ```
 
-`run/run/blended.pt` gives the blend row and `run/run/exported_models/exported_best.pt` the plain row. For the 4- and 8-block points, use `pokhara_baglung_highway_train_4.geojson` or `_train_8.geojson` as `--train-areas`.
+The blend row is `run/blended.pt` in the output folder, and the plain row `run/exported_models/exported_best.pt`; pass either to `evaluate` to score it. For the 4- and 8-block points, add these to both commands (or `_train_8` and `_8`), since each run needs its own output folder:
+
+```bash
+--set inputs.areas.train=docs/finetune_test/pokhara_baglung_highway_train_4.geojson --set inputs.out=runs/pokhara_baglung_highway_4
+```
 
 ## Development
 

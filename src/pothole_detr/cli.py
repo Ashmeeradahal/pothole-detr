@@ -2,11 +2,14 @@
 
 import argparse
 import json
+import os
 from dataclasses import asdict
 from pathlib import Path
 
 from pothole_detr import config as configuration
 from pothole_detr.data import read_areas, split_areas
+
+KEPT_MODEL = "model.pt"  # link in inputs.out to the model `finetune` kept, which `evaluate` scores by default
 
 
 def main() -> None:
@@ -14,8 +17,7 @@ def main() -> None:
     shared.add_argument(
         "--config",
         type=Path,
-        default=configuration.PACKAGED_CONFIG,
-        help="YAML settings, by default the packaged config.yaml",
+        help="YAML file layered over the packaged config.yaml, e.g. a run file with the inputs section",
     )
     shared.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="e.g. finetune.epochs=10")
     parser = argparse.ArgumentParser(prog="pothole-detr")
@@ -33,21 +35,12 @@ def main() -> None:
     split.add_argument("labels", type=Path)
     split.add_argument("--out", type=Path, required=True)
 
-    evaluate = commands.add_parser("evaluate", parents=[shared], help="score a model on labelled areas")
-    evaluate.add_argument("model", type=Path)
-    evaluate.add_argument("--imagery", nargs="+", required=True)
-    evaluate.add_argument("--labels", type=Path, required=True)
-    evaluate.add_argument("--areas", type=Path, required=True)
-    evaluate.add_argument("--threshold", type=float, required=True, help="confidence threshold chosen on validation")
-    evaluate.add_argument("--out", type=Path, required=True)
+    evaluate = commands.add_parser(
+        "evaluate", parents=[shared], help="score a model on inputs.areas.test at evaluation.threshold"
+    )
+    evaluate.add_argument("model", type=Path, nargs="?", help="by default the model `finetune` kept in inputs.out")
 
-    finetune = commands.add_parser("finetune", parents=[shared], help="fine-tune on labelled areas of an orthophoto")
-    finetune.add_argument("base", type=Path)
-    finetune.add_argument("--imagery", nargs="+", required=True)
-    finetune.add_argument("--labels", type=Path, required=True)
-    finetune.add_argument("--train-areas", type=Path, required=True)
-    finetune.add_argument("--val-areas", type=Path, required=True)
-    finetune.add_argument("--out", type=Path, required=True)
+    commands.add_parser("finetune", parents=[shared], help="fine-tune inputs.checkpoint on inputs.areas.train and val")
 
     export = commands.add_parser("export", parents=[shared], help="export a LightlyTrain model to ONNX")
     export.add_argument("model", type=Path)
@@ -87,22 +80,39 @@ def main() -> None:
 
     from pothole_detr import finetune as tuning
 
-    def coco(areas: Path, folder: Path) -> Path:
-        sources = read_areas(arguments.imagery, arguments.labels, areas, config.tiling)
+    if arguments.command == "export":
+        tuning.export_onnx(arguments.model, arguments.out)
+        return
+
+    inputs = config.inputs
+
+    def required(value: str | None, key: str) -> str:
+        if not value:
+            parser.error(f"set inputs.{key} in a --config file or with --set inputs.{key}=...")
+        return value
+
+    out = Path(required(inputs.out, "out"))
+    if not inputs.imagery:
+        parser.error("set inputs.imagery in a --config file or with --set inputs.imagery=[...]")
+
+    def coco(areas: str, folder: Path) -> Path:
+        sources = read_areas(inputs.imagery, required(inputs.labels, "labels"), areas, config.tiling)
         return tuning.write_coco(sources, folder, config.tiling, config.evaluation.min_visible)
 
     match_iou = config.evaluation.match_iou
     if arguments.command == "evaluate":
-        scores = tuning.evaluate(
-            arguments.model, coco(arguments.areas, arguments.out), match_iou, threshold=arguments.threshold
-        )
-        print(json.dumps(asdict(scores), indent=2))
+        model = arguments.model or out / KEPT_MODEL
+        test = coco(required(inputs.areas.test, "areas.test"), out / "test")
+        scores = tuning.evaluate(model, test, match_iou, threshold=config.evaluation.threshold)
+        print(json.dumps({"model": str(model), "test": asdict(scores)}, indent=2))
     elif arguments.command == "finetune":
-        validation = coco(arguments.val_areas, arguments.out / "val")
-        train_annotations = coco(arguments.train_areas, arguments.out / "train")
-        kept = tuning.finetune(arguments.base, train_annotations, validation, arguments.out / "run", config)
-        configuration.save(config, arguments.out / "config.yaml")
-        print(f"kept {kept}")
+        base = Path(required(inputs.checkpoint, "checkpoint"))
+        # Saved first: `save` refuses an existing file, so a reused output folder stops before any training.
+        out.mkdir(parents=True, exist_ok=True)
+        configuration.save(config, out / "config.yaml")
+        validation = coco(required(inputs.areas.val, "areas.val"), out / "val")
+        train_annotations = coco(required(inputs.areas.train, "areas.train"), out / "train")
+        kept = tuning.finetune(base, train_annotations, validation, out / "run", config)
+        (out / KEPT_MODEL).symlink_to(os.path.relpath(kept, out))
+        print(f"kept {'the base model' if kept == base else kept}, linked as {out / KEPT_MODEL}")
         print(json.dumps({"validation": asdict(tuning.evaluate(kept, validation, match_iou))}, indent=2))
-    else:
-        tuning.export_onnx(arguments.model, arguments.out)

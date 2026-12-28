@@ -13,6 +13,7 @@ tiling:
 evaluation:
   match_iou: 0.25 # a detection matches a pothole at this IoU or more
   min_visible: 0.5 # a box cut by a window edge is kept when this share of it is inside
+  threshold: 0.307 # confidence threshold of the released model, used by `evaluate`
 
 # LightlyTrain transform_args, used by both training and fine-tuning.
 augmentation:
@@ -80,3 +81,12 @@ dataset:
     Kudule and Baglung: [Kudule road part 1, Kudule road part 2, Kudule road part 3, Baglung Bajar]
     Pokhara: ["Chauthe, Drone orthophoto", "Dobilla, UAV, Orthophoto"]
     Others: [Tatopani, "Pokhara Baglung Highway, Drone Orthophoto, October 2026"]
+
+# Files for `finetune` and `evaluate`, usually set in a small run file passed with --config. Paths are relative to
+# the working folder; imagery may also be https URLs.
+inputs:
+  checkpoint: null # released or fine-tuned LightlyTrain checkpoint to start from
+  imagery: [] # orthophotos covering the areas
+  labels: null # pothole polygons, GeoJSON in EPSG:4326
+  areas: { train: null, val: null, test: null } # blocks from `pothole-detr split`
+  out: null # output folder
