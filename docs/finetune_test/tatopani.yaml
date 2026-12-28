@@ -1,0 +1,8 @@
+# Scoring area of the fine-tune test, never fine-tuned on; run from the repository root.
+inputs:
+  imagery:
+    - https://oin-hotosm-prod.s3.us-east-1.amazonaws.com/u-aafd6af1719f1fe7/b86ff574-4142-4ebf-a310-e04710fe8dd6/cog-orthophoto_3857.tif
+  labels: docs/finetune_test/tatopani_labels.geojson
+  areas:
+    test: docs/finetune_test/tatopani_areas.geojson
+  out: runs/tatopani

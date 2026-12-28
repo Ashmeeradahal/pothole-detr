@@ -2071,6 +2071,7 @@ name = "pothole-detr"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "huggingface-hub" },
     { name = "numpy" },
     { name = "omegaconf" },
     { name = "onnxruntime" },
@@ -2079,7 +2080,6 @@ dependencies = [
 
 [package.optional-dependencies]
 train = [
-    { name = "huggingface-hub" },
     { name = "lightly-train", extra = ["onnx", "onnxruntime", "onnxslim"] },
     { name = "pandas" },
     { name = "pillow" },
@@ -2100,7 +2100,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "huggingface-hub", marker = "extra == 'train'", specifier = ">=0.26" },
+    { name = "huggingface-hub", specifier = ">=0.26" },
     { name = "lightly-train", extras = ["onnx", "onnxruntime", "onnxslim"], marker = "extra == 'train'", specifier = "==0.18.2" },
     { name = "numpy", specifier = ">=2" },
     { name = "omegaconf", specifier = ">=2.4" },

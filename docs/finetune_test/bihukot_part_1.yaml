@@ -1,0 +1,8 @@
+# Scoring area of the fine-tune test, never fine-tuned on; run from the repository root.
+inputs:
+  imagery:
+    - https://oin-hotosm-prod.s3.us-east-1.amazonaws.com/u-aafd6af1719f1fe7/69ff1280-fe9e-4e58-a9cb-b623857220f9/cog-bihukot-2026-11-28-flights-50-53.tif
+  labels: docs/finetune_test/bihukot_part_1_labels.geojson
+  areas:
+    test: docs/finetune_test/bihukot_part_1_areas.geojson
+  out: runs/bihukot_part_1

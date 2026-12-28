@@ -18,6 +18,7 @@ class Evaluation:
     match_iou: float
     min_visible: float
     threshold: float
+    overlap_iou: float | None
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,12 @@ class Dataset:
 
 
 @dataclass(frozen=True)
+class Weights:
+    repo: str
+    revision: str
+
+
+@dataclass(frozen=True)
 class Areas:
     train: str | None
     val: str | None
@@ -83,6 +90,7 @@ class Config:
     finetune: FineTuning
     split: Split
     dataset: Dataset
+    weights: Weights
     inputs: Inputs
 
 
@@ -101,3 +109,10 @@ def save(config: Config, path: Path) -> None:
     if path.exists():
         raise FileExistsError(f"{path} exists")
     path.write_text(OmegaConf.to_yaml(OmegaConf.structured(config)))
+
+
+def released_file(weights: Weights, name: str) -> Path:
+    """Local path of a released file at the pinned revision, downloaded once into the Hugging Face cache."""
+    from huggingface_hub import hf_hub_download
+
+    return Path(hf_hub_download(weights.repo, name, revision=weights.revision))

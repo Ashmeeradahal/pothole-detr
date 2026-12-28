@@ -22,7 +22,7 @@ MATCH_IOU = CONFIG.evaluation.match_iou
 def test_best_f2_picks_the_threshold_that_weighs_recall_twice():
     scores = np.array([0.9, 0.8, 0.7, 0.6, 0.5])
     matched = np.array([True, False, True, False, True])
-    result = best_f2(scores, matched, labels=4, map25=0.0)
+    result = best_f2(scores, matched, label_count=4, average_precision=0.0)
     assert result.threshold == 0.5
     assert result.recall == pytest.approx(0.75)
     assert result.precision == pytest.approx(0.6)
@@ -47,9 +47,9 @@ def test_write_coco_drops_boxes_mostly_cut_by_a_window_edge_and_keeps_windows_ho
 def test_best_f2_at_a_given_threshold_counts_only_detections_at_or_above_it():
     scores = np.array([0.9, 0.8, 0.7, 0.6, 0.5])
     matched = np.array([True, False, True, False, True])
-    result = best_f2(scores, matched, labels=4, map25=0.0, threshold=0.7)
+    result = best_f2(scores, matched, label_count=4, average_precision=0.0, threshold=0.7)
     assert (result.precision, result.recall, result.threshold) == (pytest.approx(2 / 3), 0.5, 0.7)
-    assert best_f2(scores, matched, labels=4, map25=0.0, threshold=0.95).f2 == 0.0
+    assert best_f2(scores, matched, label_count=4, average_precision=0.0, threshold=0.95).f2 == 0.0
 
 
 def test_score_counts_a_perfect_detection_of_every_pothole(tmp_path):
@@ -59,7 +59,16 @@ def test_score_counts_a_perfect_detection_of_every_pothole(tmp_path):
     annotations = write_coco([(image, boxes)], tmp_path, CONFIG.tiling, CONFIG.evaluation.min_visible)
     detections = [[1, 100.0, 100.0, 100.0, 100.0, 0.9, 0], [1, 500.0, 500.0, 60.0, 80.0, 0.8, 0]]
     result = score(annotations, detections, MATCH_IOU)
-    assert (result.recall, result.precision, result.map25) == (1.0, 1.0, pytest.approx(1.0))
+    assert (result.recall, result.precision, result.average_precision) == (1.0, 1.0, pytest.approx(1.0))
+
+
+def test_score_counts_detections_past_the_hundredth_in_one_window(tmp_path):
+    pixels = np.full((3, WINDOW, WINDOW), 90, dtype=np.uint8)
+    image = Image(pixels, from_origin(330000.0, 3063000.0, 0.02, 0.02), CRS.from_epsg(32645))
+    annotations = write_coco([(image, np.array([[100.0, 100.0, 200.0, 200.0]]))], tmp_path, CONFIG.tiling, 0.5)
+    misses = [[1, 600.0, 600.0, 10.0, 10.0, 0.9, 0]] * 150
+    result = score(annotations, [*misses, [1, 100.0, 100.0, 100.0, 100.0, 0.5, 0]], MATCH_IOU)
+    assert result.recall == 1.0
 
 
 @pytest.mark.parametrize(("tuned_f2", "keeps_tuned"), [(0.61, True), (0.6, False), (0.5, False)])
@@ -69,32 +78,30 @@ def test_finetune_keeps_the_base_unless_the_tuned_model_scores_higher(tmp_path, 
     monkeypatch.setattr(finetune_module.lightly_train, "train_object_detection", lambda **_: None)
     blends = []
     monkeypatch.setattr(
-        finetune_module.Checkpoint,
-        "blend",
-        lambda tuned, start, weight, out: (
-            blends.append((tuned.path, start.path, weight)) or finetune_module.Checkpoint(out)
-        ),
+        finetune_module,
+        "blend_checkpoints",
+        lambda tuned, start, weight, out: blends.append((tuned, start, weight)) or out,
     )
     blended = tmp_path / "run" / "blended.pt"
     f2_of = {base: 0.6, blended: tuned_f2}
     monkeypatch.setattr(
-        finetune_module, "evaluate", lambda model, _annotations, _match_iou: Scores(f2_of[model], 0, 0, 0.5, 0)
+        finetune_module, "evaluate", lambda model, _annotations, _settings: Scores(f2_of[model], 0, 0, 0.5, 0)
     )
-    kept = finetune_module.finetune(base, train, tmp_path / "val.json", tmp_path / "run", CONFIG)
-    assert kept == (blended if keeps_tuned else base)
+    kept, scores = finetune_module.finetune(base, train, tmp_path / "val.json", tmp_path / "run", CONFIG)
+    assert (kept, scores.f2) == ((blended, tuned_f2) if keeps_tuned else (base, 0.6))
     assert blends == [(tmp_path / "run" / "exported_models" / "exported_best.pt", base, CONFIG.finetune.blend)]
 
 
 def save_checkpoint(path, **parameters):
     torch.save({"model_class_path": "LTDETR", "train_model": parameters}, path)
-    return finetune_module.Checkpoint(path)
+    return path
 
 
 def test_blend_moves_float_weights_the_given_share_from_the_base_and_keeps_counters(tmp_path):
     base = save_checkpoint(tmp_path / "base.pt", weight=torch.zeros(3), updates=torch.tensor(5))
     tuned = save_checkpoint(tmp_path / "tuned.pt", weight=torch.full((3,), 4.0), updates=torch.tensor(90))
     for share, expected in [(0.0, 0.0), (0.25, 1.0), (1.0, 4.0)]:
-        blended = torch.load(tuned.blend(base, share, tmp_path / f"{share}.pt").path)
+        blended = torch.load(finetune_module.blend_checkpoints(tuned, base, share, tmp_path / f"{share}.pt"))
         assert torch.equal(blended["train_model"]["weight"], torch.full((3,), expected))
         assert blended["train_model"]["updates"] == 90
         assert blended["model_class_path"] == "LTDETR"
@@ -104,14 +111,14 @@ def test_blend_refuses_a_share_outside_zero_to_one(tmp_path):
     base = save_checkpoint(tmp_path / "base.pt", weight=torch.zeros(3))
     tuned = save_checkpoint(tmp_path / "tuned.pt", weight=torch.ones(3))
     with pytest.raises(ValueError, match="must lie in"):
-        tuned.blend(base, 1.5, tmp_path / "blended.pt")
+        finetune_module.blend_checkpoints(tuned, base, 1.5, tmp_path / "blended.pt")
 
 
 def test_blend_refuses_checkpoints_with_different_parameters(tmp_path):
     base = save_checkpoint(tmp_path / "base.pt", weight=torch.zeros(3))
     tuned = save_checkpoint(tmp_path / "tuned.pt", other=torch.zeros(3))
     with pytest.raises(ValueError, match="different parameters"):
-        tuned.blend(base, 0.5, tmp_path / "blended.pt")
+        finetune_module.blend_checkpoints(tuned, base, 0.5, tmp_path / "blended.pt")
 
 
 def test_evaluate_scores_what_the_model_predicts_on_each_window(tmp_path, monkeypatch):
@@ -127,8 +134,25 @@ def test_evaluate_scores_what_the_model_predicts_on_each_window(tmp_path, monkey
             return {"bboxes": torch.tensor([[100.0, 100.0, 200.0, 200.0]]), "scores": torch.tensor([0.9])}
 
     monkeypatch.setattr(finetune_module.lightly_train, "load_model", lambda _path: ExactModel())
-    result = finetune_module.evaluate(tmp_path / "model.pt", annotations, MATCH_IOU)
+    result = finetune_module.evaluate(tmp_path / "model.pt", annotations, CONFIG.evaluation)
     assert (result.recall, result.precision, result.threshold) == (1.0, 1.0, pytest.approx(0.9))
+
+
+def test_finetune_gives_lightly_train_absolute_paths_from_a_relative_output_folder(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "out" / "train").mkdir(parents=True)
+    train = Path("out/train/annotations.json")
+    train.write_text(json.dumps({"images": [{}] * 64}))
+    calls = []
+    monkeypatch.setattr(finetune_module.lightly_train, "train_object_detection", lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(finetune_module, "blend_checkpoints", lambda _tuned, _start, _share, out: out)
+    monkeypatch.setattr(finetune_module, "evaluate", lambda *_: Scores(0.5, 0, 0, 0.5, 0))
+    finetune_module.finetune(Path("base.pt"), train, Path("out/val/annotations.json"), Path("out/run"), CONFIG)
+    split = calls[0]["data"]["train"]
+    assert split == {
+        "annotations": str(tmp_path / "out" / "train" / "annotations.json"),
+        "images": str(tmp_path / "out" / "train" / "images"),
+    }
 
 
 def test_finetune_trains_with_the_configured_epochs_and_augmentation(tmp_path, monkeypatch):
@@ -136,15 +160,14 @@ def test_finetune_trains_with_the_configured_epochs_and_augmentation(tmp_path, m
     train.write_text(json.dumps({"images": [{}] * 64}))
     calls = []
     monkeypatch.setattr(finetune_module.lightly_train, "train_object_detection", lambda **kwargs: calls.append(kwargs))
-    monkeypatch.setattr(
-        finetune_module.Checkpoint, "blend", lambda _tuned, _start, _share, out: finetune_module.Checkpoint(out)
-    )
+    monkeypatch.setattr(finetune_module, "blend_checkpoints", lambda _tuned, _start, _share, out: out)
     monkeypatch.setattr(finetune_module, "evaluate", lambda *_: Scores(0.5, 0, 0, 0.5, 0))
     config = load(overrides=["finetune.epochs=3", "finetune.precision=32-true", "finetune.num_workers=0"])
     finetune_module.finetune(base, train, tmp_path / "val.json", tmp_path / "run", config)
     assert (calls[0]["steps"], calls[0]["precision"]) == (3 * 2, "32-true")
     assert calls[0]["model_args"]["scheduler_name"] == "linear"
     assert calls[0]["num_workers"] == 0
+    assert calls[0]["transform_args"] == finetune_module.transform_args(config.augmentation)
 
 
 def test_configured_augmentation_passes_lightly_train_validation():
@@ -206,3 +229,27 @@ def test_loss_history_refuses_a_non_finite_train_loss(tmp_path):
     writer.close()
     with pytest.raises(ValueError, match="non-finite"):
         finetune_module.loss_history(tmp_path)
+
+
+def test_evaluate_counts_a_near_copy_as_a_false_alarm_only_when_overlaps_are_kept(tmp_path, monkeypatch):
+    pixels = np.full((3, WINDOW, WINDOW), 90, dtype=np.uint8)
+    image = Image(pixels, from_origin(330000.0, 3063000.0, 0.02, 0.02), CRS.from_epsg(32645))
+    annotations = write_coco(
+        [(image, np.array([[100.0, 100.0, 200.0, 200.0]]))], tmp_path, CONFIG.tiling, CONFIG.evaluation.min_visible
+    )
+
+    class CopyingModel:
+        def predict(self, path, threshold):
+            boxes = torch.tensor([[100.0, 100.0, 200.0, 200.0], [101.0, 100.0, 201.0, 200.0]])
+            return {"bboxes": boxes, "scores": torch.tensor([0.9, 0.8])}
+
+    monkeypatch.setattr(finetune_module.lightly_train, "load_model", lambda _path: CopyingModel())
+    precision = {}
+    for overlap_iou in [0.5, None]:
+        settings = load(
+            overrides=[f"evaluation.overlap_iou={'null' if overlap_iou is None else overlap_iou}"]
+        ).evaluation
+        precision[overlap_iou] = finetune_module.evaluate(
+            tmp_path / "m.pt", annotations, settings, threshold=0.5
+        ).precision
+    assert precision == {0.5: 1.0, None: 0.5}

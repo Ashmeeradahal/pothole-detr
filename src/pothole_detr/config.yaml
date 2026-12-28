@@ -14,6 +14,7 @@ evaluation:
   match_iou: 0.25 # a detection matches a pothole at this IoU or more
   min_visible: 0.5 # a box cut by a window edge is kept when this share of it is inside
   threshold: 0.307 # confidence threshold of the released model, used by `evaluate`
+  overlap_iou: 0.5 # of two boxes overlapping above this IoU, the lower-scoring one is dropped; empty keeps both
 
 # LightlyTrain transform_args, used by both training and fine-tuning.
 augmentation:
@@ -54,7 +55,7 @@ finetune:
   seed: 0
   precision: bf16-mixed
   scheduler: linear # warm-up, then the configured rate held constant
-  num_workers: auto # 0 inside containers with the default 64 MB /dev/shm
+  num_workers: auto # set 0 inside containers with the default 64 MB /dev/shm
   blend: 0.5 # share of the tuned weights kept against the starting ones (WiSE-FT); 1.0 keeps the tuned model
 
 # Spatial split of labelled ground (`pothole-detr split`).
@@ -82,10 +83,15 @@ dataset:
     Pokhara: ["Chauthe, Drone orthophoto", "Dobilla, UAV, Orthophoto"]
     Others: [Tatopani, "Pokhara Baglung Highway, Drone Orthophoto, October 2026"]
 
+# Released weights; `predict`, `finetune` and `evaluate` download them from here when no model or checkpoint is given.
+weights:
+  repo: ashmeera/pothole-detr
+  revision: 3fd762c5ebf89fc735e7834fa2d425a70658f04c
+
 # Files for `finetune` and `evaluate`, usually set in a small run file passed with --config. Paths are relative to
 # the working folder; imagery may also be https URLs.
 inputs:
-  checkpoint: null # released or fine-tuned LightlyTrain checkpoint to start from
+  checkpoint: null # LightlyTrain checkpoint to start from; empty means the released one
   imagery: [] # orthophotos covering the areas
   labels: null # pothole polygons, GeoJSON in EPSG:4326
   areas: { train: null, val: null, test: null } # blocks from `pothole-detr split`

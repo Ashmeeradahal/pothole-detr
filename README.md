@@ -16,10 +16,10 @@ The first line is enough for prediction. The `train` extra adds PyTorch and Ligh
 ## Usage
 
 ```bash
-pothole-detr predict model.onnx orthophoto.tif --threshold 0.307 --out potholes.geojson
+pothole-detr predict orthophoto.tif --out potholes.geojson
 ```
 
-0.307 is the released model's threshold. Orthophotos must be 8-bit RGB at 5.6 cm per pixel or finer. Large orthophotos are read in 150 m blocks, so memory use stays flat.
+The first run downloads the released model, at the revision pinned in `config.yaml`, and uses its threshold of 0.307. `--model` and `--threshold` set others. Orthophotos must be 8-bit RGB at 5.6 cm per pixel or finer. Large orthophotos are read in 150 m blocks, so memory use stays flat.
 
 To fine-tune on your own area, draw one polygon per pothole (GeoJSON, EPSG:4326), labelling every pothole inside the area, since one left out counts as background. Split the ground into blocks:
 
@@ -34,13 +34,15 @@ pothole-detr finetune --config run.yaml
 pothole-detr evaluate --config run.yaml
 ```
 
-`finetune` links the model it kept as `model.pt` in the output folder, and `evaluate` scores it on the test blocks. Any value can also be set on the command line, for example `--set inputs.out=runs/test`. `pothole-detr --help` lists all commands.
+`finetune` starts from the released checkpoint unless the run file sets `inputs.checkpoint`, and links the model it kept as `model.pt` in the output folder. `evaluate` scores it on the test blocks. Checkpoints are PyTorch pickles, so load only ones from a source you trust. Any value can also be set on the command line, for example `--set inputs.out=runs/test`. `pothole-detr --help` lists all commands.
 
 All settings, with the released model's values, are in [`config.yaml`](src/pothole_detr/config.yaml). A run file only needs the values it changes.
 
 ## Scores
 
 The main score is F2, which counts recall twice as much as precision. A box counts as found when it overlaps a label by IoU 0.25 or more, and the threshold is chosen on validation.
+
+The model sometimes reports one pothole twice, with near-identical boxes. Within each model window, of two boxes overlapping by more than IoU 0.5, `predict` and `evaluate` keep the higher-scoring one (`evaluation.overlap_iou`). The cut-off was chosen on Bihukot part 1. The fold table below is scored without this step; to reproduce it, add `--set evaluation.overlap_iou=null` to `pothole-detr train`.
 
 `pothole-detr train` runs a five-fold spatial cross-validation over five road groups, at least 3 km apart. Each fold tests on one whole group, picks its epoch and threshold on the next, and trains on the other three. In `config.yaml` (`dataset.groups`), Pokhara is Chauthe and Dobilla, and Tatopani with the Pokhara Baglung Highway is named `Others`. The learning rate and weight decay come from a grid search scored on Bihukot, the first fold's test group. GPU training is not bit-exact, so a rerun lands close to these scores:
 
@@ -53,7 +55,7 @@ The main score is F2, which counts recall twice as much as precision. A box coun
 | 5 | Kanthekhola; Kudule and Baglung; Pokhara | Bihukot | Tatopani and Pokhara Baglung Highway | 0.31 | 0.61 | 0.73 | 0.705 | 0.731 |
 | Mean | | | | | 0.55 | 0.69 | 0.652 | 0.668 |
 
-The released model is fold 5, described on its [model card](https://huggingface.co/ashmeera/pothole-detr). On a 450 m x 180 m window of Tatopani it finds 13 of 14 potholes (F2 0.774):
+The released model is fold 5, described on its [model card](https://huggingface.co/ashmeera/pothole-detr). On a 450 m x 180 m window of Tatopani, `predict` finds 13 of 14 potholes (F2 0.774):
 
 ![Orthophoto crops from Tatopani: four potholes found, one missed and three false alarms, with every label (white) and prediction (dashed) in each crop drawn](docs/img/base_predictions_tatopani.png)
 
@@ -67,30 +69,34 @@ As a test, the released model was fine-tuned on one road, the Pokhara Baglung Hi
 - **Tatopani** (14 potholes): a road neither model has seen.
 - **Bihukot part 1** (134 potholes): the base model's validation road. It picked the base model's epoch and threshold, and fine-tuning never saw it.
 
-The blocks come from `pothole-detr split` with default settings, run on the Pokhara Baglung Highway and Tatopani labels together, with the Tatopani blocks set aside. Both fine-tuned rows come from one run with the default settings in `config.yaml` (learning rate 1e-4, 20 epochs, batch 32). The blend mixes the tuned model 50/50 with the base.
+The Tatopani F2 here (0.730) is lower than the 0.774 above, since `evaluate` scores overlapping 1024-pixel windows, where a pothole cut by a window edge can count once in each window (22 boxes for the 14 potholes). The blocks come from `pothole-detr split` with default settings, run on the Pokhara Baglung Highway and Tatopani labels together, with the Tatopani blocks set aside. Both fine-tuned rows come from one run with the default settings in `config.yaml` (learning rate 1e-4, 20 epochs, batch 32). The blend mixes the tuned model 50/50 with the base.
 
-F2 / mAP, at threshold 0.307 and IoU 0.25:
+F2 / mAP at IoU 0.25. Every row uses the base model's threshold, 0.307, so the rows differ only in the weights:
 
 | Model | Pokhara Baglung Highway, test blocks | Tatopani, unseen | Bihukot part 1, base validation |
 |---|---|---|---|
-| Base | 0.724 / 0.757 | 0.690 / 0.795 | 0.551 / 0.559 |
-| Plain fine-tune | 0.791 / 0.895 | 0.781 / 0.833 | 0.547 / 0.545 |
-| WiSE-FT blend | 0.829 / 0.886 | 0.827 / 0.885 | 0.569 / 0.583 |
+| Base | 0.752 / 0.803 | 0.730 / 0.805 | 0.558 / 0.572 |
+| Plain fine-tune | 0.795 / 0.899 | 0.794 / 0.841 | 0.550 / 0.560 |
+| WiSE-FT blend | 0.842 / 0.894 | 0.840 / 0.889 | 0.576 / 0.594 |
 
 ![F2 on the Pokhara Baglung Highway test blocks, Tatopani and Bihukot part 1 after fine-tuning on 4, 8 or 16 Pokhara Baglung Highway blocks, plain and blended, against the base model](docs/img/finetune_unseen_scores.png)
 
-At learning rate 1e-4, with 4, 8 or 16 training blocks, plain fine-tuning fell below the base model on Tatopani and Bihukot part 1 in three of six cases, and the blend once, by 0.002.
+At learning rate 1e-4, with 4, 8 or 16 training blocks, plain fine-tuning fell below the base model on Tatopani or Bihukot part 1 in three of six cases, and the blend in none.
 
-The labels, blocks and run file are in [`docs/finetune_test`](docs/finetune_test). To rerun the 16-block test from the repository root:
+The labels, blocks and run files are in [`docs/finetune_test`](docs/finetune_test). To rerun the 16-block test from the repository root:
 
 ```bash
-hf download ashmeera/pothole-detr checkpoint.pt \
-  --revision e00c8490dfd14e889589eb12fe480f88dea52d10 --local-dir released
 pothole-detr finetune --config docs/finetune_test/pokhara_baglung_highway.yaml
 pothole-detr evaluate --config docs/finetune_test/pokhara_baglung_highway.yaml
 ```
 
-The blend row is `run/blended.pt` in the output folder, and the plain row `run/exported_models/exported_best.pt`; pass either to `evaluate` to score it. For the 4- and 8-block points, add these to both commands (or `_train_8` and `_8`), since each run needs its own output folder:
+The blend row is `run/blended.pt` in the output folder, and the plain row `run/exported_models/exported_best.pt`. To score either on Tatopani or Bihukot part 1, pass it to `evaluate` with that area's run file:
+
+```bash
+pothole-detr evaluate runs/pokhara_baglung_highway/run/blended.pt --config docs/finetune_test/tatopani.yaml
+```
+
+The 4- and 8-block subsets are random picks from the 16 training blocks, with seed 0. For those points, add these to both commands (or `_train_8` and `_8`), since each run needs its own output folder:
 
 ```bash
 --set inputs.areas.train=docs/finetune_test/pokhara_baglung_highway_train_4.geojson --set inputs.out=runs/pokhara_baglung_highway_4

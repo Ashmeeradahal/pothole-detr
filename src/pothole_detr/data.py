@@ -21,8 +21,6 @@ from rasterio.warp import transform, transform_bounds, transform_geom
 
 @dataclass(frozen=True)
 class Tiling:
-    """Model and coarsest accepted resolution (m per pixel), window and step (pixels), read block and overlap (m)."""
-
     gsd: float
     window: int
     stride: int
@@ -59,29 +57,30 @@ def open_metric(path: str | Path) -> Generator[DatasetReader | WarpedVRT]:
             yield warped
 
 
-def read_image(paths: Sequence[str | Path], tiling: Tiling, bounds: Sequence[float] | None = None) -> Image:
-    """Mosaic RGB GeoTIFFs at the model's resolution; `bounds` are in the CRS `open_metric` gives the rasters."""
-    with open_metric(paths[0]) as first:
-        crs, extent, bands, dtype, native = (
-            first.crs,
-            bounds or first.bounds,
-            first.count,
-            first.dtypes[0],
-            first.res[0],
-        )
-    if bands < 3:
-        raise ValueError(f"{paths[0]} has {bands} bands, the model needs RGB")
-    if dtype != "uint8":
-        raise ValueError(f"{paths[0]} holds {dtype} pixels, the model needs 8-bit RGB")
-    scale = ground_scale(crs, extent)
-    if native * scale > tiling.coarsest_gsd:
+def check_raster(path: str | Path, raster: DatasetReader | WarpedVRT, tiling: Tiling) -> None:
+    """Refuse rasters the model cannot read: fewer than 3 bands, not 8-bit, or coarser than the training data."""
+    if raster.count < 3:
+        raise ValueError(f"{path} has {raster.count} bands, the model needs RGB")
+    if raster.dtypes[0] != "uint8":
+        raise ValueError(f"{path} holds {raster.dtypes[0]} pixels, the model needs 8-bit RGB")
+    ground_resolution = raster.res[0] * ground_scale(raster.crs, raster.bounds)
+    if ground_resolution > tiling.coarsest_gsd:
         raise ValueError(
-            f"{paths[0]} has {native * scale * 100:.1f} cm pixels, coarser than the "
+            f"{path} has {ground_resolution * 100:.1f} cm pixels, coarser than the "
             f"{tiling.coarsest_gsd * 100:.1f} cm the model was trained on"
         )
-    resolution = tiling.gsd / scale
+
+
+def read_image(paths: Sequence[str | Path], tiling: Tiling, bounds: Sequence[float] | None = None) -> Image:
+    """Mosaic RGB GeoTIFFs at the model's resolution; `bounds` are in the CRS `open_metric` gives the rasters."""
     with ExitStack() as stack:
         sources = [stack.enter_context(open_metric(path)) for path in paths]
+        crs = sources[0].crs
+        for path, raster in zip(paths, sources, strict=True):
+            check_raster(path, raster, tiling)
+            if raster.crs != crs:
+                raise ValueError(f"{path} uses {raster.crs}, the other rasters {crs}")
+        resolution = tiling.gsd / ground_scale(crs, bounds or sources[0].bounds)
         pixels, affine = merge(
             sources, bounds=bounds, res=resolution, indexes=[1, 2, 3], resampling=Resampling.bilinear
         )
@@ -117,14 +116,24 @@ def windows(image: Image, tiling: Tiling) -> Iterator[tuple[int, int, np.ndarray
             yield row, column, pixels
 
 
-def label_boxes(labels: str | Path, image: Image) -> np.ndarray:
-    """Axis-aligned pixel boxes `(x1, y1, x2, y2)` around the GeoJSON polygons (EPSG:4326)."""
+def polygon_rings(path: str | Path) -> list[np.ndarray]:
+    """Outer rings of the polygons in a GeoJSON file (EPSG:4326); refuses other geometries."""
+    features = json.loads(Path(path).read_text())["features"]
+    rings = []
+    for feature in features:
+        geometry = feature["geometry"]
+        if geometry is None or geometry["type"] != "Polygon":
+            raise ValueError(f"{path} must hold polygons, got {geometry and geometry['type']}")
+        rings.append(np.array(geometry["coordinates"][0], dtype=float))
+    return rings
+
+
+def label_boxes(rings: Sequence[np.ndarray], image: Image) -> np.ndarray:
+    """Axis-aligned pixel boxes `(x1, y1, x2, y2)` around the label rings."""
     boxes = []
-    for feature in json.loads(Path(labels).read_text())["features"]:
-        if feature["geometry"]["type"] != "Polygon":
-            raise ValueError(f"Labels must be polygons, got {feature['geometry']['type']}")
-        ring = np.array(transform_geom("EPSG:4326", image.crs, feature["geometry"])["coordinates"][0])
-        columns, rows = ~image.transform @ (ring[:, 0], ring[:, 1])
+    for ring in rings:
+        xs, ys = transform("EPSG:4326", image.crs, ring[:, 0], ring[:, 1])
+        columns, rows = ~image.transform @ (np.array(xs), np.array(ys))
         boxes.append([columns.min(), rows.min(), columns.max(), rows.max()])
     return np.array(boxes, dtype=float).reshape(-1, 4)
 
@@ -132,24 +141,41 @@ def label_boxes(labels: str | Path, image: Image) -> np.ndarray:
 def read_areas(
     imagery: Sequence[str | Path], labels: str | Path, areas: str | Path, tiling: Tiling
 ) -> list[tuple[Image, np.ndarray]]:
-    """One `(image, pixel boxes)` pair per area polygon (GeoJSON, EPSG:4326), read from the orthophoto covering it."""
+    """One `(image, pixel boxes)` pair per area polygon, read from the one orthophoto it overlaps."""
     footprints = {}
     for path in imagery:
         with open_metric(path) as raster:
             footprints[path] = (raster.crs, transform_bounds(raster.crs, "EPSG:4326", *raster.bounds))
-    sources = []
-    for feature in json.loads(Path(areas).read_text())["features"]:
-        ring = np.array(feature["geometry"]["coordinates"][0])
+    label_rings, area_rings, sources = polygon_rings(labels), polygon_rings(areas), []
+    if not area_rings:
+        raise ValueError(f"{areas} holds no areas")
+    for ring in area_rings:
         west, south, east, north = *ring.min(axis=0), *ring.max(axis=0)
-        covering = [
-            path for path, (_, (w, s, e, n)) in footprints.items() if w < east and e > west and s < north and n > south
+        overlapping = [
+            path
+            for path, (_, (left, bottom, right, top)) in footprints.items()
+            if left < east and right > west and bottom < north and top > south
         ]
-        if not covering:
-            raise ValueError(f"No orthophoto covers the area {feature['geometry']}")
-        crs = footprints[covering[0]][0]
-        image = read_image([covering[0]], tiling, bounds=transform_bounds("EPSG:4326", crs, west, south, east, north))
-        sources.append((image, label_boxes(labels, image)))
+        if len(overlapping) != 1:
+            raise ValueError(
+                f"The area with bounds {(west, south, east, north)} overlaps {len(overlapping)} orthophotos, needs one"
+            )
+        [path] = overlapping
+        crs = footprints[path][0]
+        image = read_image([path], tiling, bounds=transform_bounds("EPSG:4326", crs, west, south, east, north))
+        sources.append((image, label_boxes(label_rings, image)))
     return sources
+
+
+def utm_crs(longitude: float, latitude: float) -> CRS:
+    return CRS.from_epsg((32600 if latitude >= 0 else 32700) + int((longitude + 180) // 6) + 1)
+
+
+def block_polygon(column: int, row: int, block: float, utm: CRS) -> dict[str, Any]:
+    """The square block at grid `(column, row)` of side `block` metres, as a GeoJSON polygon in EPSG:4326."""
+    left, bottom, right, top = column * block, row * block, (column + 1) * block, (row + 1) * block
+    corners = [(left, bottom), (right, bottom), (right, top), (left, top), (left, bottom)]
+    return transform_geom(utm, "EPSG:4326", {"type": "Polygon", "coordinates": [corners]})
 
 
 def split_areas(
@@ -159,14 +185,14 @@ def split_areas(
 
     Returns GeoJSON area features (EPSG:4326) per split name; every split gets at least one block.
     """
-    features = json.loads(Path(labels).read_text())["features"]
-    centres = np.array([np.mean(feature["geometry"]["coordinates"][0][:-1], axis=0) for feature in features])
-    longitude, latitude = centres.mean(axis=0)
-    utm = CRS.from_epsg((32600 if latitude >= 0 else 32700) + int((longitude + 180) // 6) + 1)
-    xs, ys = transform("EPSG:4326", utm, centres[:, 0], centres[:, 1])
-    cells = sorted({(int(x // block), int(y // block)) for x, y in zip(xs, ys, strict=True)})
     if not math.isclose(sum(shares.values()), 1.0):
         raise ValueError(f"Split shares must add up to 1, got {shares}")
+    centres = np.array([ring[:-1].mean(axis=0) for ring in polygon_rings(labels)])
+    if not len(centres):
+        raise ValueError(f"{labels} holds no labels to split")
+    utm = utm_crs(*centres.mean(axis=0))
+    xs, ys = transform("EPSG:4326", utm, centres[:, 0], centres[:, 1])
+    cells = sorted({(int(x // block), int(y // block)) for x, y in zip(xs, ys, strict=True)})
     if len(cells) < len(shares):
         raise ValueError(f"Labels fill {len(cells)} blocks of {block} m, fewer than the {len(shares)} splits")
     order = np.random.default_rng(seed).permutation(len(cells))
@@ -174,13 +200,9 @@ def split_areas(
     counts[0] = len(cells) - counts[1:].sum()
     areas, start = {}, 0
     for name, count in zip(shares, counts, strict=True):
-        areas[name] = []
-        for index in order[start : start + count]:
-            column, row = cells[index]
-            ring = [(column + dx) * block for dx in (0, 1, 1, 0, 0)], [(row + dy) * block for dy in (0, 0, 1, 1, 0)]
-            polygon = transform_geom(
-                utm, "EPSG:4326", {"type": "Polygon", "coordinates": [list(zip(*ring, strict=True))]}
-            )
-            areas[name].append({"type": "Feature", "geometry": polygon, "properties": {"split": name}})
+        areas[name] = [
+            {"type": "Feature", "geometry": block_polygon(*cells[index], block, utm), "properties": {"split": name}}
+            for index in order[start : start + count]
+        ]
         start += count
     return areas

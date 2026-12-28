@@ -1,6 +1,5 @@
 # Fine-tune test on the Pokhara Baglung Highway; run from the repository root.
 inputs:
-  checkpoint: released/checkpoint.pt
   imagery:
     - https://oin-hotosm-prod.s3.us-east-1.amazonaws.com/u-aafd6af1719f1fe7/b82d6b73-e961-44fd-80b3-1b5d0b05d259/cog-odm_orthophoto.tif
   labels: docs/finetune_test/pokhara_baglung_highway_labels.geojson
